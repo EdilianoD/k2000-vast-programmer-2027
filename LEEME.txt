@@ -1,0 +1,4 @@
+1. Crea un repositorio en GitHub y subi todo el contenido de esta carpeta (incluida la carpeta .github).
+2. Pestana Actions > "VST3 Windows" > espera a que termine > descarga "K2000-Panel-VST3".
+3. Copia "K2000 Panel.vst3" a C:\Program Files\Common Files\VST3 y reescanea plugins en Live.
+4. En Live, desactiva los puertos MIDI del K2000 si el plugin no puede abrirlos. SysEx ID del K2000: 0.
