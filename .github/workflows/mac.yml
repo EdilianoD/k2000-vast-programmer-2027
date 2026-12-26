@@ -1,0 +1,26 @@
+name: Plugins macOS
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -B build -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build build -j 3
+      - name: Firmar (ad-hoc) y empaquetar
+        run: |
+          mkdir dist
+          find build/K2000Panel_artefacts \( -name '*.vst3' -o -name '*.component' -o -name '*.aaxplugin' \) -type d -prune -exec cp -R {} dist/ \;
+          for p in dist/*; do codesign --force --deep -s - "$p"; done
+          cd dist && zip -qry ../K2000-mac.zip .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: K2000-mac
+          path: K2000-mac.zip
+      - name: Validar AU
+        run: |
+          mkdir -p ~/Library/Audio/Plug-Ins/Components
+          cp -R dist/*.component ~/Library/Audio/Plug-Ins/Components/
+          killall -9 AudioComponentRegistrar || true
+          sleep 5
+          auval -v aufx K2pn K2kp
