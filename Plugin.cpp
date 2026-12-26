@@ -23,15 +23,30 @@ struct Proc : AudioProcessor {
         auto a = StringArray::fromLines(String::fromUTF8((const char*) d, n)); inId = a[0]; outId = a[1]; }
 };
 
+struct Wheel : Component {
+    std::function<void(int)> onStep; float angle = 0; int lastY = 0; float acc = 0;
+    void turn(int dir) { angle += dir * 0.3f; repaint(); if (onStep) onStep(dir); }
+    void mouseDown(const MouseEvent& e) override { lastY = e.y; }
+    void mouseDrag(const MouseEvent& e) override { while (lastY - e.y >= 8) { lastY -= 8; turn(1); } while (e.y - lastY >= 8) { lastY += 8; turn(-1); } }
+    void mouseWheelMove(const MouseEvent&, const MouseWheelDetails& w) override {
+        acc += w.deltaY; while (acc >= 0.1f) { acc -= 0.1f; turn(1); } while (acc <= -0.1f) { acc += 0.1f; turn(-1); } }
+    void paint(Graphics& g) override {
+        auto r = getLocalBounds().toFloat().reduced(2);
+        g.setColour(Colour(0xff444851)); g.fillEllipse(r);
+        g.setColour(Colour(0xff8e989b)); g.drawEllipse(r, 3);
+        auto c = r.getCentre().getPointOnCircumference(r.getWidth() * 0.32f, angle);
+        g.setColour(Colour(0xffe4f2ff)); g.fillEllipse(c.x - 8, c.y - 8, 16, 16); }
+};
+
 struct Editor : AudioProcessorEditor, Timer, MidiInputCallback {
     Proc& p;
     std::unique_ptr<MidiInput> in; std::unique_ptr<MidiOutput> out;
-    ComboBox inBox, outBox; Label status; TextButton diag { "Copiar diagnostico" };
+    ComboBox inBox, outBox; Label status; TextButton diag { "Copiar diagnostico" }, sync { "SYNC" }; Wheel wheel;
     OwnedArray<TextButton> keys;
     Array<MidiDeviceInfo> ins = MidiInput::getAvailableDevices(), outs = MidiOutput::getAvailableDevices();
     CriticalSection lock; std::vector<uint8> text, gfx, rawText;
     int waiting = 0, tx = -1, ty = -1, tries = 0; uint32 sentAt = 0; bool wantGfx = false;
-    Rectangle<int> screen { 10, 46, 960, 256 };
+    Rectangle<int> screen { 5, 46, 960, 256 };
 
     Editor(Proc& pr) : AudioProcessorEditor(pr), p(pr) {
         for (auto* c : std::initializer_list<Component*>{ &inBox, &outBox, &status, &diag }) addAndMakeVisible(c);
@@ -45,23 +60,29 @@ struct Editor : AudioProcessorEditor, Timer, MidiInputCallback {
             const ScopedLock l(lock);
             SystemClipboard::copyTextToClipboard("TEXTO " + String((int) rawText.size()) + "\n"
                 + String::toHexString(rawText.data(), (int) rawText.size())); };
-        const std::pair<const char*, int> b[] = {
-            {"A",34},{"B",35},{"C",36},{"D",37},{"E",38},{"F",39},
-            {"Program",64},{"Setup",65},{"Q.Access",66},{"Effects",71},{"MIDI",68},{"Master",67},
-            {"Song",70},{"Disk",69},{"Edit",32},{"Exit",33},{"Enter",13},{"Cancel",11},
-            {"Izq",18},{"Der",19},{"Arriba",16},{"Abajo",17},{"-",23},{"+",22},
-            {"1",1},{"2",2},{"3",3},{"4",4},{"5",5},{"Chan -",21},
-            {"6",6},{"7",7},{"8",8},{"9",9},{"0",0},{"Chan +",20},
-            {"+/-",10},{"Clear",12} };
-        int i = 0;
-        for (auto& [name, code] : b) {
-            auto* k = keys.add(new TextButton(name)); addAndMakeVisible(k);
-            k->onClick = [this, c = code] { tx = -1; press(c); };
-            k->setBounds(10 + (i % 6) * 160, 310 + (i / 6) * 38 + (i >= 6 ? 6 : 0), 156, 34); ++i;
+        struct Key { const char* name; int code, x, y, w; };
+        const Key b[] = {
+            {"A",34,9,313,152},{"B",35,169,313,152},{"C",36,329,313,152},{"D",37,489,313,152},{"E",38,649,313,152},{"F",39,809,313,152},
+            {"Program",64,19,387,108},{"Setup",65,135,387,108},{"Q.Access",66,19,435,108},{"Effects",71,135,435,108},
+            {"MIDI",68,19,483,108},{"Master",67,135,483,108},{"Song",70,19,531,108},{"Disk",69,135,531,108},
+            {"Edit",32,277,387,82},{"Arriba",16,365,387,82},{"Exit",33,453,387,82},
+            {"Izq",18,277,431,82},{"Abajo",17,365,431,82},{"Der",19,453,431,82},
+            {"-",23,277,489,82},{"+",22,365,489,82},{"Chan -",21,277,545,82},{"Chan +",20,365,545,82},
+            {"1",1,699,387,78},{"2",2,785,387,78},{"3",3,871,387,78},{"4",4,699,431,78},{"5",5,785,431,78},{"6",6,871,431,78},
+            {"7",7,699,475,78},{"8",8,785,475,78},{"9",9,871,475,78},{"+/-",10,699,519,78},{"0",0,785,519,78},{"Clear",12,871,519,78},
+            {"Cancel",11,699,563,121},{"Enter",13,828,563,121} };
+        for (auto& key : b) {
+            auto* k = keys.add(new TextButton(key.name)); addAndMakeVisible(k);
+            k->setColour(TextButton::buttonColourId, Colour(0xff263238));
+            k->onClick = [this, c = key.code] { tx = -1; press(c); };
+            k->setBounds(key.x, key.y, key.w, 36);
         }
-        inBox.setBounds(10, 10, 280, 28); outBox.setBounds(300, 10, 280, 28);
-        status.setBounds(590, 10, 220, 28); diag.setBounds(820, 10, 150, 28);
-        setSize(980, 590); open(); startTimer(50);
+        addAndMakeVisible(wheel); wheel.setBounds(457, 471, 110, 110);
+        wheel.onStep = [this](int dir) { send({ 0x14, 0x0D, 0x40, dir > 0 ? 65 : 63 }); wantGfx = true; };
+        addAndMakeVisible(sync); sync.onClick = [this] { open(); wantGfx = true; };
+        inBox.setBounds(5, 10, 280, 28); outBox.setBounds(295, 10, 280, 28); sync.setBounds(585, 10, 80, 28);
+        status.setBounds(672, 10, 140, 28); diag.setBounds(815, 10, 150, 28);
+        setSize(970, 615); open(); startTimer(50);
     }
     ~Editor() override { stopTimer(); in.reset(); }
 
@@ -126,17 +147,26 @@ struct Editor : AudioProcessorEditor, Timer, MidiInputCallback {
     void paint(Graphics& g) override {
         g.fillAll(Colour(0xff15171b));
         const Colour bg(0xff0b1a2a), fg(0xffe4f2ff);
+        g.setColour(Colour(0xff0c0d10)); g.fillRoundedRectangle(0, 42, 970, 313, 8);
+        g.setColour(Colour(0xff1d1e22));
+        for (auto r : { Rectangle<int>(9, 363, 248, 249), Rectangle<int>(267, 363, 402, 249), Rectangle<int>(689, 363, 274, 249) })
+            g.fillRoundedRectangle(r.toFloat(), 10);
+        g.setColour(Colour(0xff9aa0a6)); g.setFont(14.0f);
+        g.drawText("MODE", 9, 367, 248, 16, Justification::centred);
+        g.drawText("NAVEGACION", 267, 367, 402, 16, Justification::centred);
+        g.drawText("ALPHANUMERIC PAD", 689, 367, 274, 16, Justification::centred);
+        g.drawText("ALPHA WHEEL", 457, 589, 110, 16, Justification::centred);
         g.setColour(bg); g.fillRect(screen);
         const ScopedLock l(lock);
         g.setColour(fg);
         for (int y = 0; y < 64; ++y) for (int x = 0; x < 240; ++x)
-            if (pixel(x, y)) g.fillRect(10 + x * 4, 46 + y * 4, 4, 4);
+            if (pixel(x, y)) g.fillRect(screen.getX() + x * 4, screen.getY() + y * 4, 4, 4);
         g.setFont(FontOptions(Font::getDefaultMonospacedFontName(), 28.0f, Font::bold));
         if (text.size() >= 320) for (int k = 0; k < 320; ++k) {
             int c = text[(size_t) k], col = k % 40, row = k / 40;
             if (c <= 32 || c > 126) continue;
             g.setColour(pixel(col * 6, row * 8) ? bg : fg);
-            g.drawText(String::charToString((juce_wchar) c), 10 + col * 24, 46 + row * 32, 24, 32, Justification::centred, false);
+            g.drawText(String::charToString((juce_wchar) c), screen.getX() + col * 24, screen.getY() + row * 32, 24, 32, Justification::centred, false);
         }
     }
 };
